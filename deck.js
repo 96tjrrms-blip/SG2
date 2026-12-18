@@ -1,7 +1,7 @@
 // ===== 복공 단계 현황 =====
 // pipe_settings key: '_deck_{siteId}', colors column =
 //   { outline:[[x,y]...], dir:'down'|'up'|'right'|'left', splits:[0.25,0.5,0.75],
-//     stages:[{id,name,status,date,memo, progress(작업중 복공%), progDir, works:[{x,y,icon,text}], route:[[x,y]...]}] }
+//     stages:[{id,name,status,date,memo, progress(작업중 복공%), progDir, works:[{x,y,icon,text,r(작업범위 반경, 0=점)}], route:[[x,y]...]}] }
 // 정거장 외곽(outline)을 한 번 그리고, dir 방향으로 splits 비율에서 잘라 단계별 구역을 만든다.
 // 표시 ON/OFF는 접속마다 기본 ON, 단계 데이터는 Supabase 공유
 
@@ -377,14 +377,30 @@ function renderDeckStages() {
     svg.appendChild(t);
   });
 
+  // 작업 범위 원: 구역 위, 배관 아래 (이 함수는 배관보다 먼저 그려짐)
+  _deckDrawWorkAreas(svg, _deckEdit ? data.stages : strips.map(s => s.stage));
+
   if (_deckEdit) {
     _renderDeckEditOverlay(svg, data, sw);
     _deckArrowDefs(svg, 'deckb-');
-    data.stages.forEach(st => _deckDrawDetails(svg, 'deckb-', st));
+    const taken = [];
+    data.stages.forEach(st => _deckDrawDetails(svg, 'deckb-', st, taken));
     if (typeof _deckDrawPoints === 'function') _deckDrawPoints(svg, data);
     if (_deckMode === 'work') {
       const r = Math.max(6, _mapNatW / 220);
       (_deckSel()?.route || []).forEach(q => svg.appendChild(_deckEl('circle', { cx: q[0], cy: q[1], r, fill: '#fff', stroke: '#0891b2', 'stroke-width': sw })));
+    }
+    // 작업 범위 반경 핸들 (드래그로 원 크기 조절)
+    if (_deckMode === 'work' && _deckTool === 'work') {
+      const hr = Math.max(7, _mapNatW / 180);
+      data.stages.forEach(st => (st.works || []).forEach(w => {
+        const [hx, hy] = _deckWorkHandle(w);
+        if (!(+w.r > 0)) svg.appendChild(_deckEl('line', { x1: w.x, y1: w.y, x2: hx, y2: hy, stroke: '#ea580c', 'stroke-width': sw * 0.6, 'stroke-dasharray': `${sw} ${sw}` }));
+        svg.appendChild(_deckEl('circle', { cx: hx, cy: hy, r: hr, fill: '#fff', stroke: '#ea580c', 'stroke-width': sw }));
+        const t = _deckEl('text', { x: hx, y: hy + hr * 0.45, 'text-anchor': 'middle', fill: '#ea580c', 'font-size': hr * 1.3, 'font-weight': '900' });
+        t.textContent = '↔';
+        svg.appendChild(t);
+      }));
     }
     _setDeckHover(null);
   }
@@ -408,7 +424,8 @@ function _deckArrowDefs(svg, p) {
 }
 
 // 단계의 점검루트 + 작업 표시 그룹
-function _deckDrawDetails(svg, p, st) {
+// taken: 이미 놓인 말풍선 사각형 목록 (단계끼리 말풍선이 겹치지 않도록 공유)
+function _deckDrawDetails(svg, p, st, taken = []) {
   const route = st.route || [], works = st.works || [];
   if (route.length < 2 && !works.length) return null;
   const { sw } = _deckGeom();
@@ -457,20 +474,127 @@ function _deckDrawDetails(svg, p, st) {
     g.appendChild(t);
   }
 
+  const obstacles = works.length ? _deckObstacles() : [];
   works.forEach(w => {
     const label = `${w.icon || '🚧'} ${w.text || ''}`.trim();
-    const tw = label.length * fs * 0.62 + fs;
+    const tw = _deckTextW(svg, label, fs) + fs;
     const th = fs * 1.6;
-    const by = w.y - th - fs * 0.8;
-    g.appendChild(_deckEl('line', { x1: w.x, y1: w.y, x2: w.x, y2: by + th, stroke: '#c2410c', 'stroke-width': lw * 0.5 }));
-    g.appendChild(_deckEl('circle', { cx: w.x, cy: w.y, r: lw * 0.9, fill: '#ea580c', stroke: '#fff', 'stroke-width': lw * 0.4 }));
-    g.appendChild(_deckEl('rect', { x: w.x - tw / 2, y: by, width: tw, height: th, rx: th / 2, fill: '#fff', stroke: '#ea580c', 'stroke-width': lw * 0.5 }));
-    const t = _deckEl('text', { x: w.x, y: by + th * 0.68, 'text-anchor': 'middle', fill: '#9a3412', 'font-size': fs, 'font-weight': '800' });
+    const r = +w.r > 0 ? +w.r : 0;
+    // 말풍선: 원(또는 점) 바깥에서 배관·밸브·라벨과 겹치지 않는 자리를 고름
+    const box = _deckPlaceCallout(w.x, w.y, r, tw, th, obstacles, taken);
+    taken.push([box.L, box.T, box.L + tw, box.T + th]);
+    const bcx = box.L + tw / 2, bcy = box.T + th / 2;
+    const ang = Math.atan2(bcy - w.y, bcx - w.x);
+    const sx = w.x + Math.cos(ang) * r, sy = w.y + Math.sin(ang) * r;
+    const ex = Math.min(Math.max(sx, box.L), box.L + tw), ey = Math.min(Math.max(sy, box.T), box.T + th);
+    g.appendChild(_deckEl('line', { x1: sx, y1: sy, x2: ex, y2: ey, stroke: '#c2410c', 'stroke-width': lw * 0.5 }));
+    g.appendChild(_deckEl('circle', { cx: sx, cy: sy, r: lw * (r ? 0.6 : 0.9), fill: '#ea580c', stroke: '#fff', 'stroke-width': lw * 0.4 }));
+    g.appendChild(_deckEl('rect', { x: box.L, y: box.T, width: tw, height: th, rx: th / 2, fill: '#fff', stroke: '#ea580c', 'stroke-width': lw * 0.5 }));
+    const t = _deckEl('text', { x: bcx, y: box.T + th * 0.68, 'text-anchor': 'middle', fill: '#9a3412', 'font-size': fs, 'font-weight': '800' });
     t.textContent = label;
     g.appendChild(t);
   });
   svg.appendChild(g);
   return g;
+}
+
+// 작업 범위 원 — 배관보다 아래층(map-svg, 배관 그리기 전)에 그려 배관을 가리지 않음
+function _deckDrawWorkAreas(svg, stages) {
+  const { sw } = _deckGeom();
+  stages.forEach(st => (st.works || []).forEach(w => {
+    if (!(+w.r > 0)) return;
+    const g = _deckEl('g', { class: 'deck-detail deck-work-area' });
+    g.dataset.id = st.id;
+    g.style.pointerEvents = 'none';
+    g.appendChild(_deckEl('circle', {
+      cx: w.x, cy: w.y, r: +w.r, fill: '#f97316', 'fill-opacity': '0.16',
+      stroke: '#ea580c', 'stroke-width': sw, 'stroke-opacity': '0.85', 'stroke-dasharray': `${sw * 4} ${sw * 3}`,
+    }));
+    svg.appendChild(g);
+  }));
+}
+
+// 편집 시 작업 범위 반경 조절 핸들 위치 (반경 0이면 작업 표시 오른쪽에 둠)
+function _deckWorkHandleOff() { return Math.max(20, _mapNatW / 60); }
+function _deckWorkHandle(w) { return [w.x + (+w.r > 0 ? +w.r : _deckWorkHandleOff()), w.y]; }
+
+// 글자 실제 폭 (렌더 안 된 상태면 어림값)
+function _deckTextW(svg, str, fs) {
+  const m = _deckEl('text', { 'font-size': fs, 'font-weight': '800', visibility: 'hidden' });
+  m.textContent = str;
+  svg.appendChild(m);
+  let w = 0;
+  try { w = m.getComputedTextLength(); } catch {}
+  m.remove();
+  return w || str.length * fs * 0.62;
+}
+
+// 말풍선이 피해야 할 것들: [x1,y1,x2,y2,여유폭] 선분 목록 (점은 길이 0 선분)
+function _deckObstacles() {
+  const out = [];
+  const site = typeof _filterBySite === 'function' ? _filterBySite : a => a;
+  const addLine = (pts, hw) => {
+    for (let i = 0; i < (pts || []).length - 1; i++) out.push([pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], hw]);
+  };
+  const pipeHw = Math.max(6, _mapNatW / 150);
+  if (typeof PIPELINE_SEGMENTS !== 'undefined') site(PIPELINE_SEGMENTS).forEach(s => addLine(s.points, pipeHw));
+  if (typeof _peData === 'function') {
+    const cd = _peData(window.currentDashSite || '115st');
+    const cHw = Math.max(16, _mapNatW / 50) / 2;
+    (cd.segments || []).forEach(s => addLine(s.points, cHw));
+    (cd.valves || []).forEach(v => out.push([v.x, v.y, v.x, v.y, Math.max(22, _mapNatW / 32) * 2]));
+  }
+  if (typeof VALVE_POSITIONS !== 'undefined') {
+    const vr = Math.max(14, _mapNatW / 45);
+    site(VALVE_POSITIONS).forEach(v => out.push([v.x, v.y, v.x, v.y, vr]));
+  }
+  if (typeof MAP_LABELS !== 'undefined') {
+    const lf = Math.max(14, _mapNatW / 90);
+    site(MAP_LABELS).forEach(l => {
+      const half = (l.text || '').length * lf * 0.5;
+      out.push([l.x - half, l.y, l.x + half, l.y, lf * 0.8]);
+    });
+  }
+  return out;
+}
+
+// 선분이 사각형(L,T,R,B)과 만나는지 (Liang–Barsky)
+function _deckSegHitsRect(x1, y1, x2, y2, L, T, R, B) {
+  const dx = x2 - x1, dy = y2 - y1;
+  const p = [-dx, dx, -dy, dy], q = [x1 - L, R - x1, y1 - T, B - y1];
+  let t0 = 0, t1 = 1;
+  for (let i = 0; i < 4; i++) {
+    if (p[i] === 0) { if (q[i] < 0) return false; continue; }
+    const t = q[i] / p[i];
+    if (p[i] < 0) { if (t > t1) return false; if (t > t0) t0 = t; }
+    else          { if (t < t0) return false; if (t < t1) t1 = t; }
+  }
+  return true;
+}
+
+// 원(cx,cy,r) 바깥에 bw×bh 말풍선을 둘 자리 → { L, T }. 위쪽부터 시계·반시계로 번갈아 시도
+const _DECK_CALLOUT_ANGS = [-90, -60, -120, -30, -150, 0, 180, 30, 150, 60, 120, 90];
+function _deckPlaceCallout(cx, cy, r, bw, bh, obstacles, taken) {
+  const gap = bh * 0.8;
+  let best = null, bestScore = Infinity;
+  [r + gap, r + gap * 2.5, r + gap * 4.5].forEach((dist, di) => {
+    _DECK_CALLOUT_ANGS.forEach((deg, ai) => {
+      const ux = Math.cos(deg * Math.PI / 180), uy = Math.sin(deg * Math.PI / 180);
+      // 말풍선이 원에서 바깥쪽으로 뻗도록 중심을 반 크기만큼 더 밀어냄
+      const bcx = cx + ux * (dist + bw / 2 * Math.abs(ux)), bcy = cy + uy * (dist + bh / 2 * Math.abs(uy));
+      const L = bcx - bw / 2, T = bcy - bh / 2, R = L + bw, B = T + bh;
+      let hits = 0;
+      obstacles.forEach(([x1, y1, x2, y2, hw]) => { if (_deckSegHitsRect(x1, y1, x2, y2, L - hw, T - hw, R + hw, B + hw)) hits++; });
+      taken.forEach(([l, t, rr, b]) => { if (L < rr && R > l && T < b && B > t) hits++; });
+      // 자기 작업 범위 원과 겹치면 감점
+      const nx = Math.min(Math.max(cx, L), R), ny = Math.min(Math.max(cy, T), B);
+      if (r && Math.hypot(nx - cx, ny - cy) < r) hits++;
+      const out = L < 0 || T < 0 || R > _mapNatW || B > _mapNatH;
+      const score = (out ? 1e6 : 0) + hits * 1000 + di * 20 + ai;
+      if (score < bestScore) { bestScore = score; best = { L, T }; }
+    });
+  });
+  return best;
 }
 
 // 작업중 단계 상시 라벨 ("🚧 3단계 작업중") — 배관/밸브 위에 그림
@@ -485,8 +609,9 @@ function renderDeckLabels() {
   const fs = Math.max(18, _mapNatW / 100);
   // 점검루트·작업 표시: 기본으로 항상 표시, 다른 단계에 커서를 올렸을 때만 숨김
   _deckArrowDefs(svg, 'deckl-');
+  const taken = [];
   _deckCurrentStrips().forEach(({ stage: st }) => {
-    const g = _deckDrawDetails(svg, 'deckl-', st);
+    const g = _deckDrawDetails(svg, 'deckl-', st, taken);
     if (g && _deckHoverId && st.id !== _deckHoverId) g.classList.add('off');
   });
   if (typeof _deckDrawPoints === 'function') _deckDrawPoints(svg, _getDeckData(_deckSite()));
@@ -579,7 +704,7 @@ function _applyDeckHover() {
     g.classList.toggle('deck-hidden', on && g.dataset.status === 'done');
   });
   _renderDeckFront(strip && strip.stage.status === 'done' ? strip : null);
-  document.querySelectorAll('#deck-label-svg .deck-detail').forEach(g =>
+  document.querySelectorAll('#deck-label-svg .deck-detail, #map-svg .deck-work-area').forEach(g =>
     g.classList.toggle('off', !!_deckHoverId && g.dataset.id !== _deckHoverId));
   if (strip) { _showDeckTooltip(strip.stage); _showDeckPhotoPanel(strip.stage); _deckTipShown = true; }
   else if (_deckTipShown) { _hidePipeTooltip(); _hideDeckPhotoPanel(); _deckTipShown = false; }
@@ -1072,7 +1197,7 @@ function _renderDeckEditBar() {
     ? `① 빈 곳 클릭: 꼭짓점 추가 · 꼭짓점 드래그: 이동 · 꼭짓점 우클릭: 삭제 (현재 ${_deckDraft.outline.length}개)`
     : isWork
     ? (_deckTool === 'work'
-      ? `③ [${st?.name || ''}] 지도 클릭: 작업 표시 추가 · 드래그: 이동 · ✕ 또는 우클릭: 바로 삭제`
+      ? `③ [${st?.name || ''}] 지도 클릭: 작업 표시 추가 · 드래그: 이동 · ↔ 핸들 드래그: 작업 범위(원) · 핸들 우클릭: 범위 해제 · ✕ 또는 우클릭: 삭제`
       : _deckTool === 'point'
       ? '③ 지도 클릭: 점검 포인트 기록(이격거리·케이싱·점검자) · 기존 포인트 클릭: 수정/삭제'
       : `③ [${st?.name || ''}] 지도 클릭: 점검루트 지점 추가(순서대로) · 드래그: 이동 · 우클릭: 삭제`)
@@ -1203,6 +1328,12 @@ function _deckNearDetail(x, y) {
   _deckDraft.stages.forEach(s => (s.works || []).forEach((w, k) => {
     const d = Math.hypot(w.x - x, w.y - y);
     if (d < bestD) { bestD = d; hit = { type: 'w', k, sid: s.id }; }
+    // 반경 핸들 (작업 표시 도구일 때만 보임)
+    if (_deckTool === 'work') {
+      const [hx, hy] = _deckWorkHandle(w);
+      const dh = Math.hypot(hx - x, hy - y);
+      if (dh < bestD) { bestD = dh; hit = { type: 'wr', k, sid: s.id }; }
+    }
   }));
   const st = _deckSel();
   (st?.route || []).forEach((q, k) => {
@@ -1300,6 +1431,11 @@ function _onDeckMapClick(x, y) {
       _deckDraft.outline[_deckDrag.k] = [Math.round(x), Math.round(y)];
     } else if (_deckDrag.type === 'w') {
       Object.assign(_deckStageById(_deckDrag.sid).works[_deckDrag.k], { x: Math.round(x), y: Math.round(y) });
+    } else if (_deckDrag.type === 'wr') {
+      // 핸들을 중심 가까이로 가져오면 범위 해제(점 표시로 돌아감)
+      const w = _deckStageById(_deckDrag.sid).works[_deckDrag.k];
+      const d = Math.round(Math.hypot(x - w.x, y - w.y));
+      w.r = d < _deckWorkHandleOff() * 0.6 ? 0 : d;
     } else if (_deckDrag.type === 'r') {
       _deckStageById(_deckDrag.sid).route[_deckDrag.k] = [Math.round(x), Math.round(y)];
     } else {
@@ -1328,6 +1464,11 @@ function _onDeckMapClick(x, y) {
       const hit = _deckNearDetail(wx, wy);
       if (!hit) return;
       if (hit.type === 'w') { _deckRemoveWork(hit.sid, hit.k, true); return; }
+      if (hit.type === 'wr') {
+        _deckStageById(hit.sid).works[hit.k].r = 0;
+        renderAllPipes();
+        return;
+      }
       _deckStageById(hit.sid).route.splice(hit.k, 1);
       _renderDeckEditBar();
       renderAllPipes();
