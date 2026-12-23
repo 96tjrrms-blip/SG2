@@ -61,19 +61,36 @@ function _deckNormalize(d) {
 }
 
 // 단계 s의 k번째 공종(0~3) 상태: 'done' | 'now' | 'todo'
+// 공종(step 1~4)에 점검 기록이 하나라도 입력됐는지 — 동시 진행 공종 판별용
+function _deckStepTouched(st, step) {
+  const filled = rec => Object.values(rec?.values || {}).some(v => v !== '' && v != null);
+  const c = st.checks || {};
+  if (filled(c[step])) return true; // 예전 형식 checks[step]
+  if (Object.values(c).some(byStep => filled(byStep?.[step]))) return true;
+  const data = typeof _deckSite === 'function' ? _getDeckData(_deckSite()) : null;
+  return (data?.points || []).some(p => p.sid === st.id && p.step === step);
+}
+
+// 작업중 단계: 지정한 현재 공종 이전은 완료, 현재 공종과 점검이 입력된 이후 공종은 진행중
 function _deckStepState(st, k) {
   if (st.status === 'done') return 'done';
   if (st.status !== 'wip') return 'todo';
   const cur = (+st.step || 1) - 1;
-  return k < cur ? 'done' : k === cur ? 'now' : 'todo';
+  if (k < cur) return 'done';
+  return k === cur || _deckStepTouched(st, k + 1) ? 'now' : 'todo';
 }
+// 진행중인 공종 번호(0~3) 목록
+function _deckNowSteps(st) {
+  return DECK_STEPS.map((_, k) => k).filter(k => _deckStepState(st, k) === 'now');
+}
+// "① 줄파기" / 동시 진행이면 "① 줄파기·② H-Pile"
 function _deckStepLabel(st) {
-  const k = (+st.step || 1) - 1;
-  return `${DECK_CIRCLED[k]} ${DECK_STEPS[k].short}`;
+  const ks = st.status === 'wip' ? _deckNowSteps(st) : [];
+  return (ks.length ? ks : [(+st.step || 1) - 1]).map(k => `${DECK_CIRCLED[k]} ${DECK_STEPS[k].short}`).join('·');
 }
-// "③ 복공작업중(45%)" — %는 복공작업일 때만
+// "③ 복공작업중(45%)" — %는 복공작업이 진행중일 때만
 function _deckStepText(st) {
-  const pct = +st.step === 3 && +st.progress > 0 ? `(${st.progress}%)` : '';
+  const pct = _deckStepState(st, 2) === 'now' && +st.progress > 0 ? `(${st.progress}%)` : '';
   return `${_deckStepLabel(st)}중${pct}`;
 }
 
