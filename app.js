@@ -289,7 +289,11 @@ function _renderExcavList() {
     list.innerHTML = '<div style="text-align:center;color:#9ca3af;padding:32px 0;font-size:13px">사진이 없습니다<br><small>위 + 버튼으로 추가하세요</small></div>';
     return;
   }
-  list.innerHTML = _excavPhotos.map(p => {
+  const n = _excavPhotos.length;
+  const mvBtn = (i, dir, sym, off) =>
+    `<button onclick="moveExcavPhoto(${i}, ${dir})" ${off ? 'disabled' : ''} title="${dir < 0 ? '앞으로' : '뒤로'}"
+      style="background:rgba(0,0,0,0.55);border:none;border-radius:50%;width:26px;height:26px;color:#fff;font-size:12px;line-height:1;padding:0;cursor:${off ? 'default' : 'pointer'};opacity:${off ? 0.3 : 1}">${sym}</button>`;
+  list.innerHTML = _excavPhotos.map((p, i) => {
     const safe     = p.url.replace(/'/g, '%27');
     const safePath = p.path.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     const safeDataPath = p.path.replace(/"/g, '&quot;');
@@ -297,6 +301,10 @@ function _renderExcavList() {
       <img src="${safe}" style="width:100%;display:block;border-radius:6px">
       <canvas class="excav-canvas" data-path="${safeDataPath}"
         style="position:absolute;top:0;left:0;width:100%;height:100%;pointer-events:none"></canvas>
+      <div style="position:absolute;top:6px;left:6px;display:flex;gap:4px;align-items:center">
+        <span style="background:rgba(0,0,0,0.55);color:#fff;border-radius:13px;font-size:11px;font-weight:700;padding:0 8px;height:26px;line-height:26px">${i + 1}</span>
+        ${mvBtn(i, -1, '▲', i === 0)}${mvBtn(i, 1, '▼', i === n - 1)}
+      </div>
       <button onclick="deleteExcavPhoto('${safePath}')"
         style="position:absolute;top:6px;right:6px;background:rgba(0,0,0,0.55);border:none;border-radius:50%;width:26px;height:26px;color:#fff;font-size:14px;cursor:pointer;line-height:1;padding:0">✕</button>
     </div>`;
@@ -304,6 +312,29 @@ function _renderExcavList() {
   list.querySelectorAll('.excav-canvas').forEach(c => _initExcavCanvas(c));
   _updateExcavDrawUI();
 }
+
+// 사진 순서: pipe_settings '_excav_order'에 경로 배열로 저장 (목록에 없는 새 사진은 뒤에 이름순)
+const EXCAV_ORDER_KEY = '_excav_order';
+
+async function _loadExcavPhotos() {
+  const photos = await listExcavPhotos();
+  let order = [];
+  try { order = (await fetchAllPipeSettings())[EXCAV_ORDER_KEY]?.colors || []; } catch {}
+  const rank = p => { const i = order.indexOf(p.path); return i < 0 ? Infinity : i; };
+  return photos
+    .map((p, i) => ({ p, i }))
+    .sort((a, b) => (rank(a.p) - rank(b.p)) || (a.i - b.i))
+    .map(x => x.p);
+}
+
+window.moveExcavPhoto = async function(i, dir) {
+  const j = i + dir;
+  if (j < 0 || j >= _excavPhotos.length) return;
+  [_excavPhotos[i], _excavPhotos[j]] = [_excavPhotos[j], _excavPhotos[i]];
+  _renderExcavList();
+  try { await upsertPipeSettings(EXCAV_ORDER_KEY, { colors: _excavPhotos.map(p => p.path) }); }
+  catch (e) { alert('순서 저장 실패: ' + e.message); }
+};
 
 function _closeExcavView() {
   const view = document.getElementById('excav-view');
@@ -332,7 +363,7 @@ window.showExcavView = function() {
     if (el) el.style.display = 'none';
   });
 
-  listExcavPhotos().then(photos => {
+  _loadExcavPhotos().then(photos => {
     _excavPhotos = photos;
     _renderExcavList();
   }).catch(() => { _excavPhotos = []; _renderExcavList(); });
@@ -345,7 +376,7 @@ window.handleExcavUpload = async function(input) {
   if (addBtn) addBtn.textContent = '업로드 중...';
   try {
     for (const f of files) await uploadExcavPhoto(f);
-    _excavPhotos = await listExcavPhotos();
+    _excavPhotos = await _loadExcavPhotos();
     _renderExcavList();
   } catch(e) { alert('업로드 실패: ' + e.message); }
   finally { input.value = ''; if (addBtn) addBtn.textContent = '+ 사진 추가'; }
@@ -355,7 +386,7 @@ window.deleteExcavPhoto = async function(path) {
   if (!confirm('이 사진을 삭제할까요?')) return;
   try {
     await deleteExcavPhotoStorage(path);
-    _excavPhotos = await listExcavPhotos();
+    _excavPhotos = await _loadExcavPhotos();
     _renderExcavList();
   } catch(e) { alert('삭제 실패: ' + e.message); }
 };
